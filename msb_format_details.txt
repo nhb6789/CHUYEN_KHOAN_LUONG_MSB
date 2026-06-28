@@ -1,0 +1,6 @@
+[('STT', True, 'Tahoma', 11.0, 'FF0070C0')]
+[('Tài Khoản Chuyển', True, 'Tahoma', 11.0, 'FF0070C0')]
+[('Tài Khoản hưởng', True, 'Tahoma', 11.0, 'FF0070C0')]
+[('Tên người hưởng', True, 'Tahoma', 11.0, 'FF0070C0')]
+[('Số tiền', True, 'Tahoma', 11.0, 'FF0070C0')]
+[('Diễn giải', True, 'Tahoma', 11.0, 'FF0070C0')]
