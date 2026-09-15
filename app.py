@@ -197,6 +197,7 @@ def resolve_bank_name(bank_text, code_hint, code_to_name, alias_to_name):
         ("SHB", "SHB HOI SO CHINH"),
         ("TP BANK", "TPBANK HOI SO CHINH (HSC)"),
         ("OCB", "OCB HO CHI MINH (HCM)"),
+        ("BAC A", "SNASBANK KIM LIEN"),
         ("SHINHAN", "SHINHAN VIETNAM HA NOI (HN)"),
         ("SHIHAN", "SHINHAN VIETNAM HA NOI (HN)")
     ]
