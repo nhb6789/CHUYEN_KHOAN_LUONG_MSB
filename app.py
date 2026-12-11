@@ -6,35 +6,48 @@ from pathlib import Path
 
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-import streamlit as st
 from openpyxl.worksheet.datavalidation import DataValidation
+import streamlit as st
 
 st.set_page_config(page_title="Tach luong theo tung tau", layout="wide")
-st.title("TACH FILE EXCEL THEO TUNG TAU DE CK LUONG MSB")
+st.title("TACH FILE EXCEL THEO TUNG TAU DE CK LUONG MSB (FORM MOI)")
 
+# --- CAU HINH FILE MAC DINH & TEN SHEET FORM MOI ---
 SOURCE_DEFAULT = "LUONGSOURCE.xlsx"
-TEMPLATE_DEFAULT = "template.xlsx" 
+TEMPLATE_OUTSIDE_DEFAULT = "template.xlsx"             # File mau Ngoai he thong moi
+TEMPLATE_INSIDE_DEFAULT = "template_trong_msb.xlsx"    # (Tuy chon) File mau Trong he thong moi
 
-PAYMENT_SHEET = "Thanh toan luong ngoai he thong"
-BANK_SHEET = "Chi nhanh ngan hang huong"
+PAYMENT_OUTSIDE_SHEET = "Thanh toán lương ngoài MSB"
+BANK_SHEET = "Danh sách ngân hàng-Bank list"
+PAYMENT_INSIDE_SHEET = "Thanh toán lương trong MSB"
 
 APP_DIR = Path(__file__).resolve().parent
 
-def resolve_default_xlsx(relative_name: str) -> str:
-    return str(APP_DIR / relative_name)
 
-def normalize_text(value):
+def resolve_default_xlsx(relative_name: str) -> Path:
+    return APP_DIR / relative_name
+
+
+def normalize_text(value) -> str:
     if value is None:
         return ""
     return str(value).strip()
 
-# --- HÀM 1: CHỈ XÓA DẤU TIẾNG VIỆT (Dùng cho Ngân hàng) ---
-def remove_vietnamese_accents(text):
+
+def find_sheet_by_name(wb, target_name: str):
+    """Tim sheet an toan bat ke khac biet Unicode NFC/NFD hay khoang trang thua."""
+    target_norm = unicodedata.normalize("NFC", target_name).strip().casefold()
+    for name in wb.sheetnames:
+        if unicodedata.normalize("NFC", name).strip().casefold() == target_norm:
+            return wb[name], name
+    raise KeyError(f"Khong tim thay sheet '{target_name}'. Cac sheet hien co: {wb.sheetnames}")
+
+
+# --- HAM XU LY CHUOI ---
+def remove_vietnamese_accents(text) -> str:
     if not text:
         return ""
     text = str(text)
-    
-    # Map thủ công các ký tự tiếng Việt dựng sẵn
     text = re.sub(r'[áàảãạăắằẳẵặâấầẩẫậ]', 'a', text)
     text = re.sub(r'[ÁÀẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬ]', 'A', text)
     text = re.sub(r'[đ]', 'd', text)
@@ -49,62 +62,50 @@ def remove_vietnamese_accents(text):
     text = re.sub(r'[ÚÙỦŨỤƯỨỪỬỮỰ]', 'U', text)
     text = re.sub(r'[ýỳỷỹỵ]', 'y', text)
     text = re.sub(r'[ÝỲỶỸỴ]', 'Y', text)
-    
-    # Chuẩn hóa NFD để tách và xóa các dấu tổ hợp
-    text = unicodedata.normalize('NFD', text)
-    text = re.sub(r'[\u0300-\u036f]', '', text) 
-    
+
+    text = unicodedata.normalize("NFD", text)
+    text = re.sub(r'[\u0300-\u036f]', '', text)
     return text
 
-# --- HÀM 2: XÓA DẤU + THAY KÝ TỰ ĐẶC BIỆT BẰNG KHOẢNG TRẮNG (Dùng cho Tên, Nội dung) ---
-def clean_text_strict(text):
+
+def clean_text_strict(text) -> str:
+    """Xoa dau tieng Viet + thay ky tu dac biet bang khoang trang."""
     if not text:
         return ""
-    # Bước 1: Xóa dấu tiếng Việt
     text = remove_vietnamese_accents(text)
-    
-    # Bước 2: Thay thế tất cả các ký tự không phải chữ cái (a-z) và số (0-9) bằng khoảng trắng
     text = re.sub(r'[^a-zA-Z0-9\s]', ' ', text)
-    
-    # Bước 3: Xóa khoảng trắng thừa
     text = re.sub(r'\s+', ' ', text).strip()
     return text
 
-def clean_filename(text):
+
+def format_beneficiary_name(name, strip_accents_upper: bool) -> str:
+    raw = re.sub(r'\s+', ' ', normalize_text(name))
+    if not raw:
+        return ""
+    if strip_accents_upper:
+        return clean_text_strict(raw).upper()
+    return raw
+
+
+def clean_filename(text) -> str:
     if not text:
         return "KHONG_CO_NOI_DUNG"
-    # Tên file cũng dùng chuẩn loại bỏ ký tự đặc biệt khắt khe
-    return clean_text_strict(text)
+    cleaned = clean_text_strict(text)
+    return cleaned if cleaned else "KHONG_CO_NOI_DUNG"
 
-def get_source_account_from_ws(ws):
-    for r in range(1, min(ws.max_row, 30) + 1):
-        text = normalize_text(ws.cell(r, 1).value)
-        if "Số tài khoản" in text or "So tai khoan" in text:
-            digits = "".join(ch for ch in text if ch.isdigit())
-            if digits:
-                return digits
-    return "04201015059021"
 
-def build_bank_maps(ws_bank):
-    code_to_name = {}
-    alias_to_name = {}
-    for r in range(2, ws_bank.max_row + 1):
-        # Lấy tên chi nhánh chuẩn từ Cột B (Cột 2)
-        branch_name_standard = normalize_text(ws_bank.cell(r, 2).value)
-        
-        # Cột L (12) chứa short_code
-        short_code = normalize_text(ws_bank.cell(r, 12).value)
-        if short_code and branch_name_standard and branch_name_standard != "#N/A":
-            code_to_name[short_code.upper()] = branch_name_standard
-        
-        # Cột I (9) chứa Alias/Từ khóa nhận diện
-        alias_key = normalize_text(ws_bank.cell(r, 9).value)
-        if alias_key and branch_name_standard:
-            alias_key_norm = re.sub(r'\s+', ' ', alias_key).strip().upper()
-            alias_to_name[alias_key_norm] = branch_name_standard
-            
-    return code_to_name, alias_to_name
+def to_account_string(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value.is_integer():
+            return str(int(value))
+    return str(value).strip()
 
+
+# --- DOC CAU TRUC FILE NGUON (GIU NGUYEN NHU BAN CU) ---
 def parse_sections_from_ws(ws):
     header_rows = []
     for r in range(1, ws.max_row + 1):
@@ -128,300 +129,466 @@ def parse_sections_from_ws(ws):
         sections.append({"header_row": start_header, "data_rows": data_rows})
     return sections
 
-def to_account_string(value):
-    if value is None: return ""
-    if isinstance(value, int): return str(value)
-    if isinstance(value, float):
-        if value.is_integer(): return str(int(value))
-    return str(value).strip()
 
-def resolve_bank_name(bank_text, code_hint, code_to_name, alias_to_name):
-    code_hint_norm = normalize_text(code_hint).upper()
-    if code_hint_norm in code_to_name:
-        return code_to_name[code_hint_norm]
+# --- XAY DUNG TU DIEN NGAN HANG TU SHEET 'Danh sách ngân hàng-Bank list' ---
+def build_bank_catalog(ws_bank):
+    """
+    Doc cot B sheet 'Danh sách ngân hàng-Bank list' de tao bo tra cuu dong.
+    Dam bao ten tra ve khop 100% tung ky tu voi Dropdown trong template moi.
+    """
+    bank_entries = []
+    exact_code_map = {}
 
-    bank_text_norm = normalize_text(bank_text).upper()
-    
-    # Nén khoảng trắng và xóa dấu
-    bank_text_norm = re.sub(r'\s+', ' ', bank_text_norm).strip()
-    bank_text_unaccented = remove_vietnamese_accents(bank_text_norm)
-    
-    if not bank_text_norm:
-        return ""
+    ignore_paren_words = {"HONGKONG", "VIETNAM", "VIET NAM", "HA NOI", "TP HCM", "HCM", "HN"}
 
-    # Check chéo giữa alias và bank text (cả loại có dấu và không dấu)
-    for alias, full_name in alias_to_name.items():
-        alias_unaccented = remove_vietnamese_accents(alias)
-        
-        # Ngăn lỗi alias "HONG L" của Hong Leong khớp nhầm "HONG LINH" (Hồng Lĩnh) hoặc "PHONG LOC"
-        if alias_unaccented == "HONG L" and not re.search(r'\bHONG L(EONG)?\b', bank_text_unaccented):
+    for r in range(2, ws_bank.max_row + 1):
+        raw_name = normalize_text(ws_bank.cell(r, 2).value)
+        if not raw_name or raw_name == "#N/A":
             continue
-            
-        if alias in bank_text_norm or alias_unaccented in bank_text_unaccented:
-            return full_name
 
-    fallback_rules = [
-        ("VCB", "VIETCOMBANK VIET NAM"),
-        ("VIETCOM", "VIETCOMBANK VIET NAM"),
-        ("VIETIN", "VIETINBANK VIET NAM"),
-        ("VIETTIN", "VIETINBANK VIET NAM"),
-        ("CTG", "VIETINBANK VIET NAM"),
-        ("BIDV", "BIDV HOAN KIEM"),
-        ("BID", "BIDV HOAN KIEM"),
-        ("AGRI", "AGRIBANK HOI SO CHINH"),
-        ("MB", "MB HA NOI (HN)"),
-        ("QUAN DOI", "MB HA NOI (HN)"),
-        ("NH QUAN DOI", "MB HA NOI (HN)"),
-        ("TECHCOM", "TECHCOMBANK HOI SO CHINH"),
-        ("TCB", "TECHCOMBANK HOI SO CHINH"),
-        ("VPB", "VPBANK HOI SO CHINH (HSC)"),
-        ("VP BANK", "VPBANK HOI SO CHINH (HSC)"),
-        ("LPBANK", "LOCPHATBANK HOI SO CHINH (HSC)"),
-        ("LP BANK", "LOCPHATBANK HOI SO CHINH (HSC)"),
-        ("LPB", "LOCPHATBANK HOI SO CHINH (HSC)"),
-        ("LIENVIET", "LOCPHATBANK HOI SO CHINH (HSC)"),
-        ("LIEN VIET", "LOCPHATBANK HOI SO CHINH (HSC)"),
-        ("LOC PHAT", "LOCPHATBANK HOI SO CHINH (HSC)"),
-        ("ACB", "ACB HA NOI (HN)"),
-        ("MSB", "MSB HOI SO CHINH"),
-        ("HANG HAI", "MSB HOI SO CHINH"),
-        ("VIKKI", "NH TNHH MTV SO VIKKI HO CHI MINH (HCM)"),
-        ("SACOMBANK", "SACOMBANK HO CHI MINH (HCM)"),
-        ("HD BAN", "HDBANK HA NOI (HN)"),
-        ("HD BANK", "HDBANK HA NOI (HN)"),
-        ("HDB", "HDBANK HA NOI (HN)"),
-        ("PG BAN", "PGBANK HA NOI (HN)"),
-        ("COOP", "NH HOP TAC (CO-OPBANK)"),
-        ("STB", "SACOMBANK HO CHI MINH (HCM)"),
-        ("VIB", "VIB BANK HOI SO CHINH (HSC)"),
-        ("SHB", "SHB HOI SO CHINH"),
-        ("TP BANK", "TPBANK HOI SO CHINH (HSC)"),
-        ("OCB", "OCB HO CHI MINH (HCM)"),
-        ("BAC A", "SNASBANK KIM LIEN"),
-        ("SHINHAN", "SHINHAN VIETNAM HA NOI (HN)"),
-        ("SHIHAN", "SHINHAN VIETNAM HA NOI (HN)")
-    ]
+        norm_name = re.sub(r'\s+', ' ', remove_vietnamese_accents(raw_name).upper()).strip()
+        codes = []
 
-    for keyword, bank_name in fallback_rules:
-        # [ĐÃ SỬA LỖI 1] Dùng regex \b để đảm bảo từ khóa đứng độc lập
-        if re.search(rf'\b{keyword}\b', bank_text_unaccented):
-            return bank_name
+        # 1. Lay ma viet tat dung truoc dau '-' (vd: 'VIETCOMBANK', 'MB', 'COOPBANK', 'BVBANK')
+        if "-" in norm_name:
+            prefix = norm_name.split("-", 1)[0].strip()
+            if prefix and not prefix.startswith(("NH ", "NGAN HANG ")):
+                codes.append(prefix)
 
-    return bank_text_norm.split(",")[0].strip()
+        # 2. Lay ma viet tat trong ngoac don (vd: 'VCB', 'TCB', 'ABB', 'CO-OPBANK', 'VIKKI BANK')
+        for paren in re.findall(r'\(([^)]+)\)', norm_name):
+            p_clean = re.sub(r'\s+', ' ', paren).strip()
+            if p_clean and len(p_clean) >= 2 and p_clean not in ignore_paren_words:
+                codes.append(p_clean)
 
-def clear_payment_rows(ws_payment, start_row=2, end_col=7):
-    for r in range(start_row, ws_payment.max_row + 1):
+        bank_entries.append({
+            "raw": raw_name,
+            "norm": norm_name,
+            "codes": codes,
+        })
+
+        for c in codes:
+            exact_code_map.setdefault(c, raw_name)
+
+    return bank_entries, exact_code_map
+
+
+def find_bank_in_catalog(bank_entries, target_patterns):
+    """Tim ten ngan hang chuan trong template khop voi 1 trong cac regex pattern."""
+    for pat in target_patterns:
+        for entry in bank_entries:
+            if re.search(pat, entry["norm"]):
+                return entry["raw"]
+    return None
+
+
+# Quy tac anh xa tu khoa file nguon -> regex tim dung dong trong 'Danh sách ngân hàng-Bank list'
+KEYWORD_TO_CATALOG_PATTERNS = [
+    # Nhom ngan hang de nham lan (uu tien kiem tra truoc)
+    (r'\bVPB\b|\bVP\s*BANK\b|\bVPBANK\b|\bTHINH VUONG\b|\bCAKE\w*\b', [r'^VPBANK\b', r'\bVPBANK\b']),
+    (r'\bVCB\b|\bVIETCOM\w*\b|\bNGOAI THUONG\b', [r'\bVIETCOMBANK\b']),
+    (r'\bVIETIN\w*\b|\bVIETTIN\w*\b|\bCTG\b|\bCONG THUONG\b', [r'\bVIETINBANK\b']),
+    (r'\bBIDC\b', [r'\bBIDC\b']),
+    (r'\bBIDV\b|\bBID\b|\bDAU TU VA PHAT TRIEN\b', [r'^BIDV\b', r'\bBIDV\b']),
+    (r'\bAGRI\w*\b|\bPTNT\b|\bNONG NGHIEP VA PHAT TRIEN\b', [r'^AGRIBANK\b', r'\bAGRIBANK\b']),
+    (r'\bBAN VIET\b|\bBVBANK\b|\bTIMO\b', [r'^BVBANK\b', r'\bBAN VIET\b']),
+    (r'\bBAO VIET\b|\bBAOVIET\w*\b|\bBVB\b', [r'^BAOVIETBANK\b', r'\bBAO VIET\b']),
+    (r'\bMBV\b|\bOCEAN\w*\b|\bDAI DUONG\b', [r'\bMBV\b', r'\bOCEAN']),
+    (r'\bMB\b|\bMBB\b|\bMBBANK\b|\bQUAN DOI\b', [r'^MB\b', r'\bQUAN DOI\b']),
+    (r'\bTECHCOM\w*\b|\bTCB\b|\bKY THUONG\b', [r'\bTECHCOMBANK\b']),
+    (r'\bVPB\b|\bVP\s*BANK\b|\bVPBANK\b|\bTHINH VUONG\b', [r'\bVPBANK\b']),
+    (r'\bLPB\b|\bLP\s*BANK\b|\bLPBANK\b|\bLIEN\s*VIET\b|\bLOC PHAT\b', [r'\bLPBANK\b', r'\bLOC PHAT\b', r'\bLIEN VIET\b']),
+    (r'\bACB\b|\bA CHAU\b', [r'^ACB\b', r'\bA CHAU\b']),
+    (r'\bVIB\b|\bQUOC TE\b', [r'^VIB\b', r'\bQUOC TE\b']),
+    (r'\bTPB\b|\bTP\s*BANK\b|\bTPBANK\b|\bTIEN PHONG\b', [r'\bTPBANK\b', r'\bTIEN PHONG\b']),
+    (r'\bABB\b|\bAB\s*BANK\b|\bABBANK\b|\bAN BINH\b', [r'\bABBANK\b', r'\bAN BINH\b']),
+    (r'\bBAC A\b|\bBACA\b|\bNASB\w*\b', [r'\bNASBANK\b', r'\bBAC A\b']),
+    (r'\bSACOM\w*\b|\bSTB\b|\bSAI GON THUONG TIN\b', [r'\bSACOMBANK\b', r'\bSAI GON THUONG TIN\b']),
+    (r'\bHDB\b|\bHD\s*BAN\w*\b|\bPHAT TRIEN TP\b', [r'\bHDBANK\b']),
+    (r'\bPGB\b|\bPG\s*BAN\w*\b|\bXANG DAU\b|\bTHINH VUONG VA PHAT TRIEN\b', [r'\bPGBANK\b']),
+    (r'\bCO\s*-?\s*OP\w*\b|\bHOP TAC\b', [r'\bCOOPBANK\b', r'\bCO-OPBANK\b', r'\bHOP TAC\b']),
+    (r'\bVIKKI\b|\bDONG A\b|\bDAB\b', [r'\bVIKKI\b']),
+    (r'\bSHB\b|\bSAI GON HA NOI\b', [r'^SHB\b', r'\bSAI GON HA NOI\b']),
+    (r'\bOCB\b|\bPHUONG DONG\b', [r'^OCB\b', r'\bPHUONG DONG\b']),
+    (r'\bSHINHAN\b|\bSHIHAN\b', [r'\bSHINHAN\b']),
+    (r'\bEXIM\w*\b|\bEIB\b|\bXUAT NHAP KHAU\b', [r'\bEXIMBANK\b']),
+    (r'\bSEAB\w*\b|\bSEA\s*BANK\b|\bDONG NAM A\b', [r'\bSEABANK\b', r'\bDONG NAM A\b']),
+    (r'\bNAM A\b|\bNAMA\w*\b|\bNAB\b', [r'\bNAMABANK\b', r'\bNAM A\b']),
+    (r'\bVIET A\b|\bVIETA\w*\b|\bVAB\b', [r'\bVIETABANK\b', r'\bVIET A\b']),
+    (r'\bKIEN\s*LONG\b|\bKLB\b', [r'\bKIENLONG\b', r'\bKIEN LONG\b']),
+    (r'\bVIET\s*BANK\b|\bVIETBANK\b|\bVIET NAM THUONG TIN\b', [r'\bVIETBANK\b', r'\bVIET NAM THUONG TIN\b']),
+    (r'\bNCB\b|\bQUOC DAN\b', [r'^NCB\b', r'\bQUOC DAN\b']),
+    (r'\bPVCOM\w*\b|\bDAI CHUNG\b', [r'\bPVCOMBANK\b', r'\bDAI CHUNG\b']),
+    (r'\bSCB\b', [r'^SCB\b', r'\bSAI GON\b']),
+    (r'\bSAIGONBANK\b|\bSAI GON CONG THUONG\b|\bSGB\b', [r'\bSAIGONBANK\b', r'\bSAI GON CONG THUONG\b']),
+    (r'\bWOORI\b', [r'\bWOORI\b']),
+    (r'\bUOB\b', [r'\bUOB\b']),
+    (r'\bHSBC\b', [r'\bHSBC\b']),
+    (r'\bSTANDARD CHARTERED\b|\bSCVN\b', [r'\bSTANDARD CHARTERED\b']),
+    (r'\bPUBLIC\s*BANK\b|\bPBVN\b', [r'\bPUBLIC\b']),
+    (r'\bINDOVINA\b|\bIVB\b', [r'\bINDOVINA\b']),
+    (r'\bCIMB\b', [r'\bCIMB\b']),
+    (r'\bCITI\w*\b', [r'\bCITIBANK\b']),
+    (r'\bHONG LEONG\b|\bHLBVN\b', [r'\bHONG LEONG\b']),
+]
+
+
+def resolve_bank_name(bank_text, code_hint, bank_entries, exact_code_map):
+    """
+    Tra ve tuple: (ten_ngan_hang_chuan, is_msb, is_matched_in_template)
+    """
+    code_hint_norm = re.sub(r'\s+', ' ', remove_vietnamese_accents(normalize_text(code_hint)).upper()).strip()
+    bank_text_norm = re.sub(r'\s+', ' ', remove_vietnamese_accents(normalize_text(bank_text)).upper()).strip()
+
+    combined = f"{code_hint_norm} {bank_text_norm}".strip()
+    if not combined:
+        return "", False, False
+
+    # Tang 0: Nhan dien ngan hang MSB (Trong he thong)
+    if re.search(r'\bMSB\b|\bHANG HAI\b|\bMARITIME\b', combined):
+        return "MSB", True, True
+
+    # Tang 1: Kiem tra quy tac tu khoa (xu ly chuan cac ngan hang hay viet tat / de nham)
+    for src_pattern, catalog_patterns in KEYWORD_TO_CATALOG_PATTERNS:
+        if re.search(src_pattern, combined):
+            found = find_bank_in_catalog(bank_entries, catalog_patterns)
+            if found:
+                return found, False, True
+
+    # Tang 2: Khop truc tiep ma code_hint (cot J) voi ma trong sheet Danh sach ngan hang
+    if code_hint_norm and code_hint_norm in exact_code_map:
+        return exact_code_map[code_hint_norm], False, True
+
+    # Tang 3: Khop ma viet tat rut tu template (uu tien ma dai truoc de tranh khop nham)
+    for code in sorted(exact_code_map.keys(), key=len, reverse=True):
+        if len(code) < 2:
+            continue
+        if code == "HONG L" and not re.search(r'\bHONG LEONG\b', combined):
+            continue
+        if re.search(rf'(?<!\w){re.escape(code)}(?!\w)', bank_text_norm):
+            return exact_code_map[code], False, True
+
+    # Tang 4: Khop truc tiep ten day du khong dau
+    for entry in bank_entries:
+        if bank_text_norm == entry["norm"]:
+            return entry["raw"], False, True
+
+    # Khong khop trong danh sach -> giu nguyen text truoc dau phay de nguoi dung chon lai tu dropdown
+    fallback = normalize_text(bank_text).split(",")[0].strip()
+    return fallback, False, False
+
+
+# --- XU LY FILE NGOAI HE THONG (FORM MOI) ---
+def clear_sheet_rows(ws, start_row=2, end_col=6):
+    for r in range(start_row, ws.max_row + 1):
         for c in range(1, end_col + 1):
-            ws_payment.cell(r, c).value = None
+            ws.cell(r, c).value = None
 
-def fill_payment_sheet(ws_payment, ws, data_rows, source_account, code_to_name, alias_to_name):
-    clear_payment_rows(ws_payment)
+
+def fill_outside_sheet(ws_payment, ws_src, outside_items, strip_accents_upper: bool):
+    """
+    Dien du lieu vao sheet 'Thanh toán lương ngoài MSB':
+      Cot A (1): STT
+      Cot B (2): Ngan hang thu huong (khop 100% Bank list)
+      Cot C (3): Tai khoan thu huong (Text, giu so 0 dau)
+      Cot D (4): Ten tai khoan thu huong
+      Cot E (5): So tien (#,##0)
+      Cot F (6): MSB phan hoi (de trong)
+    """
+    clear_sheet_rows(ws_payment, start_row=2, end_col=6)
+
+    data_font = Font(name="Times New Roman", size=11)
     written_rows = 0
-    for src_row in data_rows:
-        # Giữ nguyên cấu trúc lấy cột mới của bạn: 2, 3, 4, 5, 6
-        beneficiary_name = ws.cell(src_row, 2).value
-        beneficiary_account = ws.cell(src_row, 3).value
-        bank_text = ws.cell(src_row, 4).value
-        amount = ws.cell(src_row, 5).value
-        narrative = ws.cell(src_row, 6).value
-        bank_code_hint = ws.cell(src_row, 10).value
-        
-        resolved_bank = resolve_bank_name(bank_text, bank_code_hint, code_to_name, alias_to_name)
-        resolved_bank_upper = normalize_text(resolved_bank).upper()
-        if not resolved_bank_upper or resolved_bank_upper == "#N/A" or "MSB" in resolved_bank_upper:
-            continue
+
+    for item in outside_items:
+        src_row = item["row"]
+        resolved_bank = item["bank"]
+
+        beneficiary_name = ws_src.cell(src_row, 2).value
+        beneficiary_account = ws_src.cell(src_row, 3).value
+        amount = ws_src.cell(src_row, 5).value
 
         written_rows += 1
-        ws_payment.cell(written_rows + 1, 1).value = written_rows
-        ws_payment.cell(written_rows + 1, 2).value = source_account
-        ws_payment.cell(written_rows + 1, 3).value = to_account_string(beneficiary_account)
-        
-        # Cột 4 (Tên người hưởng) và Cột 7 (Nội dung): Xóa dấu tiếng Việt VÀ thay ký tự đặc biệt bằng khoảng trắng
-        ws_payment.cell(written_rows + 1, 4).value = clean_text_strict(beneficiary_name).upper()
-        ws_payment.cell(written_rows + 1, 7).value = clean_text_strict(narrative)
+        row_idx = written_rows + 1
 
-        # Cột 5 (Tên ngân hàng): CHỈ xóa dấu tiếng Việt (nếu có), GIỮ NGUYÊN các ký tự đặc biệt (ví dụ dấu ngoặc đơn)
-        ws_payment.cell(written_rows + 1, 5).value = remove_vietnamese_accents(resolved_bank).upper()
-        
-        ws_payment.cell(written_rows + 1, 6).value = amount
-        
+        c_stt = ws_payment.cell(row_idx, 1, written_rows)
+        c_bank = ws_payment.cell(row_idx, 2, resolved_bank)
+        c_acc = ws_payment.cell(row_idx, 3, to_account_string(beneficiary_account))
+        c_name = ws_payment.cell(row_idx, 4, format_beneficiary_name(beneficiary_name, strip_accents_upper))
+        c_amt = ws_payment.cell(row_idx, 5, amount)
+        ws_payment.cell(row_idx, 6, None)
+
+        c_stt.alignment = Alignment(horizontal="center", vertical="center")
+        c_acc.number_format = "@"
+        c_amt.number_format = "#,##0"
+
+        for cell in (c_stt, c_bank, c_acc, c_name, c_amt):
+            if not cell.font or cell.font.name is None:
+                cell.font = data_font
+
     return written_rows
 
-def create_msb_workbook(ws, data_rows, source_account):
-    wb = openpyxl.Workbook()
-    ws_msb = wb.active
-    ws_msb.title = "Thanh toan luong trong he thong"
-    
-    headers = ['STT', 'Tài Khoản Chuyển', 'Tài Khoản hưởng', 'Tên người hưởng', 'Số tiền', 'Diễn giải']
-    
-    # Write header
-    for c_idx, h in enumerate(headers, start=1):
-        cell = ws_msb.cell(row=1, column=c_idx)
-        cell.value = h
-        cell.fill = PatternFill(start_color="0070C0", end_color="0070C0", fill_type="solid")
-        cell.font = Font(name="Tahoma", size=11, bold=True, color="FFFFFF")
-        cell.alignment = Alignment(horizontal="center", vertical="center")
-        
-    border_style = Border(left=Side(style='thin'), right=Side(style='thin'), top=Side(style='thin'), bottom=Side(style='thin'))
-    
-    written_rows = 0
-    for src_row in data_rows:
-        written_rows += 1
-        beneficiary_name = ws.cell(src_row, 2).value
-        beneficiary_account = ws.cell(src_row, 3).value
-        amount = ws.cell(src_row, 5).value
-        narrative = ws.cell(src_row, 6).value
-        
-        row_data = [
-            written_rows,
-            source_account,
-            to_account_string(beneficiary_account),
-            clean_text_strict(beneficiary_name).upper(),
-            amount,
-            clean_text_strict(narrative)
-        ]
-        for c_idx, val in enumerate(row_data, start=1):
-            cell = ws_msb.cell(row=written_rows + 1, column=c_idx)
-            cell.value = val
-            cell.font = Font(name="Tahoma", size=11)
-            cell.border = border_style
-            if c_idx == 5:
-                cell.number_format = '#,##0'
-            
-    # Set widths
-    widths = [5, 20, 20, 30, 15, 40]
-    for i, w in enumerate(widths, start=1):
-        col_letter = openpyxl.utils.get_column_letter(i)
-        ws_msb.column_dimensions[col_letter].width = w
-        
-    return wb, written_rows
 
-
-def apply_branch_dropdown(ws_payment, ws_bank_values):
+def apply_bank_dropdown_col_b(ws_payment, ws_bank_values, bank_sheet_real_name: str, written_rows: int):
+    """Gan Dropdown chon ngan hang vao COT B (form moi)."""
     last_row = 2
     for r in range(2, ws_bank_values.max_row + 1):
         if normalize_text(ws_bank_values.cell(r, 2).value):
             last_row = r
-    formula = f"='{BANK_SHEET}'!$B$2:$B${last_row}"
+
+    # Xoa DataValidation cu de tranh trung lap/loi Excel
+    ws_payment.data_validations.dataValidation.clear()
+
+    formula = f"='{bank_sheet_real_name}'!$B$2:$B${last_row}"
     dv = DataValidation(type="list", formula1=formula, allow_blank=True, showDropDown=False)
-    
-    dv.promptTitle = "Chọn tên chi nhánh"
-    dv.prompt = "Chọn giá trị từ danh sách."
+    dv.promptTitle = "Chọn ngân hàng thụ hưởng"
+    dv.prompt = "Chọn giá trị từ Danh sách ngân hàng-Bank list."
     dv.errorTitle = "Giá trị không hợp lệ"
-    dv.error = "Tên chi nhánh phải nằm trong danh sách sheet Chi nhánh ngân hàng hướng."
+    dv.error = "Tên ngân hàng phải nằm trong sheet Danh sách ngân hàng-Bank list."
 
     ws_payment.add_data_validation(dv)
-    dv.add(f"E2:E{ws_payment.max_row + 100}")
+    dv_end = max(written_rows + 50, 100)
+    dv.add(f"B2:B{dv_end}")
 
-def wb_to_bytes(wb):
+
+# --- XU LY FILE TRONG HE THONG MSB (FORM MOI) ---
+def create_or_fill_inside_msb_workbook(ws_src, msb_rows, strip_accents_upper: bool, inside_template_bytes=None):
+    """
+    Form 'Thanh toán lương trong MSB':
+      Cot A (1): STT (No.)
+      Cot B (2): Tai khoan thu huong (Beneficiary Account Number)
+      Cot C (3): Ten tai khoan thu huong (Beneficiary Account Name)
+      Cot D (4): So tien (Amount)
+      Cot E (5): MSB phan hoi (MSB responded)
+    """
+    if inside_template_bytes:
+        wb = openpyxl.load_workbook(io.BytesIO(inside_template_bytes), data_only=False)
+        ws_msb, _ = find_sheet_by_name(wb, PAYMENT_INSIDE_SHEET)
+        clear_sheet_rows(ws_msb, start_row=2, end_col=5)
+        use_template = True
+    else:
+        wb = openpyxl.Workbook()
+        ws_msb = wb.active
+        ws_msb.title = PAYMENT_INSIDE_SHEET
+        use_template = False
+
+        headers = [
+            "STT\n(No.)",
+            "Tài khoản thụ hưởng\n(Beneficiary Account Number)",
+            "Tên tài khoản thụ hưởng\n(Beneficiary Account Name)",
+            "Số tiền\n(Amount)",
+            "MSB phản hồi\n(MSB responded)",
+        ]
+        header_fill = PatternFill(start_color="C65911", end_color="C65911", fill_type="solid")
+        header_font = Font(name="Times New Roman", size=11, bold=True, color="FFFFFF")
+        header_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+        ws_msb.row_dimensions[1].height = 36
+        for c_idx, h in enumerate(headers, start=1):
+            cell = ws_msb.cell(row=1, column=c_idx, value=h)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = header_align
+
+        widths = [8, 30, 38, 20, 24]
+        for i, w in enumerate(widths, start=1):
+            ws_msb.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+
+    border_style = Border(
+        left=Side(style="thin", color="D9D9D9"),
+        right=Side(style="thin", color="D9D9D9"),
+        top=Side(style="thin", color="D9D9D9"),
+        bottom=Side(style="thin", color="D9D9D9"),
+    )
+    data_font = Font(name="Times New Roman", size=11)
+
+    written_rows = 0
+    for src_row in msb_rows:
+        written_rows += 1
+        row_idx = written_rows + 1
+
+        beneficiary_name = ws_src.cell(src_row, 2).value
+        beneficiary_account = ws_src.cell(src_row, 3).value
+        amount = ws_src.cell(src_row, 5).value
+
+        row_data = [
+            written_rows,
+            to_account_string(beneficiary_account),
+            format_beneficiary_name(beneficiary_name, strip_accents_upper),
+            amount,
+            None,
+        ]
+
+        for c_idx, val in enumerate(row_data, start=1):
+            cell = ws_msb.cell(row=row_idx, column=c_idx, value=val)
+            if not use_template:
+                cell.font = data_font
+                cell.border = border_style
+            if c_idx == 1:
+                cell.alignment = Alignment(horizontal="center", vertical="center")
+            elif c_idx == 2:
+                cell.number_format = "@"
+            elif c_idx == 4:
+                cell.number_format = "#,##0"
+
+    return wb, written_rows
+
+
+def wb_to_bytes(wb) -> bytes:
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
 
-def build_zip_bytes(files):
+
+def build_zip_bytes(files) -> bytes:
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for file_name, file_bytes in files:
             zf.writestr(file_name, file_bytes)
     return zip_buffer.getvalue()
 
-def load_template_pair(template_bytes):
-    wb_write = openpyxl.load_workbook(io.BytesIO(template_bytes), data_only=False)
-    wb_values = openpyxl.load_workbook(io.BytesIO(template_bytes), data_only=True)
-    return wb_write, wb_values
 
 # --- GIAO DIEN STREAMLIT ---
-st.markdown("### Công cụ tách lương và chuẩn hóa tên Ngân hàng")
-st.markdown("Upload file nguồn `LUONGSOURCE.xlsx`. App sẽ tự động quét qua **tất cả các sheet** và lấy nội dung tại cột 6 của dòng đầu tiên mỗi nhóm làm tên file.")
+st.markdown("### Công cụ tách lương và chuẩn hóa tên Ngân hàng (Form MSB mới)")
+st.markdown(
+    "Upload file nguồn `LUONGSOURCE.xlsx` (giữ nguyên cấu trúc cũ) và file mẫu ngoài hệ thống mới. "
+    "App sẽ tự động tra cứu tên ngân hàng từ sheet **`Danh sách ngân hàng-Bank list`**."
+)
 
-source_file = st.file_uploader("File nguồn (LUONGSOURCE)", type=["xlsx"])
+col_up1, col_up2, col_up3 = st.columns(3)
+with col_up1:
+    source_file = st.file_uploader("1. File nguồn (LUONGSOURCE.xlsx)", type=["xlsx"])
+with col_up2:
+    template_outside_file = st.file_uploader(
+        "2. File mẫu Ngoài MSB (để trống = lấy template.xlsx)", type=["xlsx"]
+    )
+with col_up3:
+    template_inside_file = st.file_uploader(
+        "3. File mẫu Trong MSB (tùy chọn, không có sẽ tự tạo)", type=["xlsx"]
+    )
+
+strip_accents_upper = st.checkbox(
+    "Xóa dấu tiếng Việt & viết HOA Tên người hưởng (bỏ tick để giữ nguyên có dấu như form mẫu)",
+    value=False,
+)
 
 if st.button("Tách dữ liệu", type="primary"):
+    # 1. Doc file nguon
     try:
         source_arg = source_file if source_file else resolve_default_xlsx(SOURCE_DEFAULT)
         source_wb = openpyxl.load_workbook(source_arg, data_only=True)
     except Exception as err:
-        st.error(f"Không mở được file nguồn: {err}"); st.stop()
+        st.error(f"Không mở được file nguồn: {err}")
+        st.stop()
 
+    # 2. Doc file template Ngoai he thong
     try:
-        template_path = resolve_default_xlsx(TEMPLATE_DEFAULT)
-        with open(template_path, "rb") as f:
-            template_bytes = f.read()
+        if template_outside_file:
+            template_outside_bytes = template_outside_file.getvalue()
+        else:
+            template_outside_bytes = resolve_default_xlsx(TEMPLATE_OUTSIDE_DEFAULT).read_bytes()
     except Exception as err:
-        st.error(f"Lỗi đọc file template.xlsx: {err}"); st.stop()
+        st.error(f"Lỗi đọc file template Ngoài hệ thống ({TEMPLATE_OUTSIDE_DEFAULT}): {err}")
+        st.stop()
+
+    # 3. Doc file template Trong he thong (neu co)
+    template_inside_bytes = None
+    if template_inside_file:
+        template_inside_bytes = template_inside_file.getvalue()
+    else:
+        default_inside_path = resolve_default_xlsx(TEMPLATE_INSIDE_DEFAULT)
+        if default_inside_path.exists():
+            template_inside_bytes = default_inside_path.read_bytes()
+
+    # 4. Doc danh sach ngan hang 1 LAN DUY NHAT de toi uu toc do
+    try:
+        map_wb = openpyxl.load_workbook(io.BytesIO(template_outside_bytes), data_only=True)
+        ws_bank_values, bank_sheet_real_name = find_sheet_by_name(map_wb, BANK_SHEET)
+        bank_entries, exact_code_map = build_bank_catalog(ws_bank_values)
+    except Exception as err:
+        st.error(f"Lỗi đọc sheet '{BANK_SHEET}' trong file mẫu: {err}")
+        st.stop()
 
     results = []
+    unmatched_warnings = []
     output_files = []
     file_counter = 1
 
+    # 5. Quet qua tat ca cac sheet va cac nhom/tau
     for sheet_name in source_wb.sheetnames:
         ws_current = source_wb[sheet_name]
         sections = parse_sections_from_ws(ws_current)
-        
         if not sections:
             continue
 
-        source_account = get_source_account_from_ws(ws_current)
-
         for sec in sections:
-            # [ĐÃ SỬA LỖI 2] Bỏ qua các mục không có dữ liệu để tránh lỗi IndexError sập app
             if not sec["data_rows"]:
                 continue
 
-            out_wb, map_wb = load_template_pair(template_bytes)
-            ws_payment = out_wb[PAYMENT_SHEET]
-            ws_bank = map_wb[BANK_SHEET]
-            
-            code_to_name, alias_to_name = build_bank_maps(ws_bank)
-
             msb_rows = []
-            outside_rows = []
+            outside_items = []
+
             for src_row in sec["data_rows"]:
                 bank_text = ws_current.cell(src_row, 4).value
                 bank_code_hint = ws_current.cell(src_row, 10).value
-                resolved_bank = resolve_bank_name(bank_text, bank_code_hint, code_to_name, alias_to_name)
-                resolved_bank_upper = normalize_text(resolved_bank).upper()
-                if not resolved_bank_upper or resolved_bank_upper == "#N/A":
+                resolved_bank, is_msb, is_matched = resolve_bank_name(
+                    bank_text, bank_code_hint, bank_entries, exact_code_map
+                )
+                if not resolved_bank or resolved_bank == "#N/A":
                     continue
-                if "MSB" in resolved_bank_upper:
+
+                if is_msb:
                     msb_rows.append(src_row)
                 else:
-                    outside_rows.append(src_row)
+                    outside_items.append({"row": src_row, "bank": resolved_bank})
+                    if not is_matched:
+                        unmatched_warnings.append({
+                            "Sheet": sheet_name,
+                            "Dòng": src_row,
+                            "Người hưởng": normalize_text(ws_current.cell(src_row, 2).value),
+                            "Ngân hàng gốc": normalize_text(bank_text),
+                            "Đang tạm điền": resolved_bank,
+                        })
 
+            # Lay ten file tu cot 6 (Noi dung) cua dong dau tien moi nhom
             first_row_idx = sec["data_rows"][0]
-            # Giữ nguyên lấy tên file từ cột 6 (Nội dung) theo chuẩn mới của bạn
             raw_narrative = normalize_text(ws_current.cell(first_row_idx, 6).value)
-            
-            clean_name = clean_filename(raw_narrative)
-            if len(clean_name) > 100:
-                clean_name = clean_name[:100]
+            clean_name = clean_filename(raw_narrative)[:100]
 
-            if outside_rows:
-                filled_rows = fill_payment_sheet(
-                    ws_payment, ws_current, outside_rows, 
-                    source_account, code_to_name, alias_to_name
+            # Xuat file Ngoai he thong
+            if outside_items:
+                out_wb = openpyxl.load_workbook(io.BytesIO(template_outside_bytes), data_only=False)
+                ws_payment, _ = find_sheet_by_name(out_wb, PAYMENT_OUTSIDE_SHEET)
+
+                filled_rows = fill_outside_sheet(
+                    ws_payment, ws_current, outside_items, strip_accents_upper
                 )
-                
-                apply_branch_dropdown(ws_payment, ws_bank)
-                    
+                apply_bank_dropdown_col_b(
+                    ws_payment, ws_bank_values, bank_sheet_real_name, filled_rows
+                )
+
                 out_name = f"{file_counter} {clean_name}.xlsx"
-                
                 output_files.append((out_name, wb_to_bytes(out_wb)))
                 results.append({
-                    "Sheet nguồn": sheet_name, 
-                    "Tên file xuất ra": out_name, 
-                    "Số dòng đã điền": filled_rows
+                    "Sheet nguồn": sheet_name,
+                    "Tên file xuất ra": out_name,
+                    "Loại": "Ngoài hệ thống MSB",
+                    "Số dòng đã điền": filled_rows,
                 })
                 file_counter += 1
 
+            # Xuat file Trong he thong MSB
             if msb_rows:
-                msb_wb, msb_filled = create_msb_workbook(ws_current, msb_rows, source_account)
+                msb_wb, msb_filled = create_or_fill_inside_msb_workbook(
+                    ws_current, msb_rows, strip_accents_upper, template_inside_bytes
+                )
                 msb_out_name = f"{file_counter} {clean_name} (TRONG HE THONG MSB).xlsx"
                 output_files.append((msb_out_name, wb_to_bytes(msb_wb)))
                 results.append({
-                    "Sheet nguồn": sheet_name, 
-                    "Tên file xuất ra": msb_out_name, 
-                    "Số dòng đã điền": msb_filled
+                    "Sheet nguồn": sheet_name,
+                    "Tên file xuất ra": msb_out_name,
+                    "Loại": "Trong hệ thống MSB",
+                    "Số dòng đã điền": msb_filled,
                 })
                 file_counter += 1
 
@@ -432,17 +599,24 @@ if st.button("Tách dữ liệu", type="primary"):
     st.success(f"Đã tách và chuẩn hóa xong {len(output_files)} file từ tất cả các sheet.")
     st.table(results)
 
+    if unmatched_warnings:
+        st.warning(
+            f"Có {len(unmatched_warnings)} dòng chưa khớp chính xác với '{BANK_SHEET}'. "
+            "Hãy kiểm tra hoặc chọn lại từ Dropdown cột B:"
+        )
+        st.table(unmatched_warnings)
+
     zip_bytes = build_zip_bytes(output_files)
     st.download_button(
-        label=f"📥 Tải toàn bộ về máy (File ZIP)", 
-        data=zip_bytes, 
-        file_name="LUONG_CHUYEN_KHOAN_TONG_HOP.zip", 
-        mime="application/zip"
+        label="📥 Tải toàn bộ về máy (File ZIP)",
+        data=zip_bytes,
+        file_name="LUONG_CHUYEN_KHOAN_TONG_HOP.zip",
+        mime="application/zip",
     )
-    
+
     st.divider()
     st.markdown("### Hoặc tải từng file lẻ:")
-    
+
     cols = st.columns(3)
     for index, (fname, fbytes) in enumerate(output_files):
         col = cols[index % 3]
@@ -451,5 +625,5 @@ if st.button("Tách dữ liệu", type="primary"):
             data=fbytes,
             file_name=fname,
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            key=f"btn_{index}"
+            key=f"btn_{index}",
         )
